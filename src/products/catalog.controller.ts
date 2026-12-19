@@ -23,8 +23,15 @@ export class CatalogController {
   @ApiQuery({ name: 'sort', required: false, enum: ['relevance', 'price_asc', 'price_desc', 'newest', 'name'] })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'pageSize', required: false, type: Number, example: 20, maximum: 50 })
-  @ApiQuery({ name: 'variant[color]', required: false, type: String, description: 'Filtra por color de variante' })
-  @ApiQuery({ name: 'variant[talla]', required: false, type: String, description: 'Filtra por talla de variante' })
+  @ApiQuery({
+    name: 'variant',
+    required: false,
+    style: 'deepObject',
+    explode: true,
+    schema: { type: 'object', additionalProperties: { type: 'string' } },
+    description:
+      'Filtros dinámicos por opciones VARIANT. Usa la key definida en el esquema de la categoría; por ejemplo variant[color]=Negro, variant[talla]=M o variant[peso_neto]=0.5. Los valores se convierten según el tipo de atributo.',
+  })
   list(@Query() query: Record<string, unknown>) {
     return this.catalog.list(query);
   }

@@ -485,6 +485,9 @@ export class CatalogService {
         filters.push([match[1], value]);
       }
     }
+    if (filters.some(([key]) => !/^[a-z][a-z0-9_]*$/.test(key))) {
+      throw new BadRequestException('La clave de opción de variante no es válida');
+    }
     if (new Set(filters.map(([key]) => key)).size !== filters.length) {
       throw new BadRequestException('No repitas un filtro de opción de variante');
     }
@@ -516,6 +519,11 @@ export class CatalogService {
         throw new BadRequestException(`La opción de variante ${key} no está definida como filtrable en VARIANT`);
       }
       const value = this.coerceAttributeValue(definition.type, rawValue);
+      if (definition.type === AttributeType.MULTISELECT) {
+        throw new BadRequestException(
+          `MULTISELECT no está permitido para la opción de variante ${key}`,
+        );
+      }
       if (
         definition.type === AttributeType.SELECT &&
         !this.allowedOptions(definition.options).includes(String(value))

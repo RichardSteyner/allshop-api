@@ -472,28 +472,47 @@ export class CatalogService {
   private extractVariantOptionFilters(query: PublicQuery): Array<[string, string]> {
     const filters: Array<[string, string]> = [];
     const grouped = query.variant;
-    if (grouped && typeof grouped === 'object' && !Array.isArray(grouped)) {
+
+    // Express puede entregar deepObject como { variant: { color: 'Negro' } }.
+    // Validamos todas las keys para no ignorar silenciosamente parámetros malformados.
+    if (grouped !== undefined) {
+      if (!grouped || typeof grouped !== 'object' || Array.isArray(grouped)) {
+        throw new BadRequestException('Los filtros de opción de variante deben ser un objeto');
+      }
+
       for (const [key, value] of Object.entries(grouped)) {
-        if (typeof value === 'string') {
-          filters.push([key, value]);
+        if (!/^[a-z][a-z0-9_]*$/.test(key)) {
+          throw new BadRequestException('La clave de opción de variante no es válida');
         }
+        if (typeof value !== 'string') {
+          throw new BadRequestException(\`El filtro de opción de variante \${key} debe ser una cadena\`);
+        }
+        filters.push([key, value]);
       }
     }
+
+    // Con el query parser simple, Express conserva variant[color] como key plana.
+    // Detectamos también cualquier variante malformada de esa sintaxis.
     for (const [key, value] of Object.entries(query)) {
-      const match = /^variant\[([a-z][a-z0-9_]*)\]$/.exec(key);
-      if (match && typeof value === 'string') {
-        filters.push([match[1], value]);
+      if (!key.startsWith('variant[')) {
+        continue;
       }
+
+      const match = /^variant\[([a-z][a-z0-9_]*)\]$/.exec(key);
+      if (!match) {
+        throw new BadRequestException('La clave de opción de variante no es válida');
+      }
+      if (typeof value !== 'string') {
+        throw new BadRequestException(\`El filtro de opción de variante \${match[1]} debe ser una cadena\`);
+      }
+      filters.push([match[1], value]);
     }
-    if (filters.some(([key]) => !/^[a-z][a-z0-9_]*$/.test(key))) {
-      throw new BadRequestException('La clave de opción de variante no es válida');
-    }
+
     if (new Set(filters.map(([key]) => key)).size !== filters.length) {
       throw new BadRequestException('No repitas un filtro de opción de variante');
     }
     return filters;
   }
-
   private async resolveVariantOptionFilters(
     query: PublicQuery,
     categoryIds?: string[],

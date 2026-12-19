@@ -67,6 +67,78 @@ describe('CatalogService', () => {
     expect(query.where.AND[0].attributes).toEqual({ path: ['color'], equals: 'Rojo' });
   });
 
+  it('converts numeric variant filters using the category definition type', async () => {
+    vi.mocked(prisma.product.findMany).mockResolvedValue([]);
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([
+      {
+        id: 'weight-id',
+        key: 'peso_neto',
+        label: 'Peso neto',
+        type: 'NUMBER',
+        scope: 'VARIANT',
+        unit: 'kg',
+        options: [],
+        isFilterable: true,
+      },
+    ] as never);
+
+    await catalog.list({ variant: { peso_neto: '0.5' } });
+
+    const query = vi.mocked(prisma.product.findMany).mock.calls[0]?.[0] as {
+      where: { variants: { some: { AND: Array<{ optionValues: { path: string[]; equals: number } }> } } };
+    };
+    expect(query.where.variants.some.AND).toContainEqual({
+      optionValues: { path: ['peso_neto'], equals: 0.5 },
+    });
+  });
+
+  it('rejects variant filters for PRODUCT-scoped definitions', async () => {
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([
+      {
+        id: 'material-id',
+        key: 'material',
+        label: 'Material',
+        type: 'TEXT',
+        scope: 'PRODUCT',
+        options: [],
+        isFilterable: true,
+      },
+    ] as never);
+
+    await expect(catalog.list({ variant: { material: 'algodón' } })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+  });
+
+  it('rejects MULTISELECT definitions and malformed dynamic variant keys', async () => {
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([
+      {
+        id: 'tags-id',
+        key: 'tags',
+        label: 'Tags',
+        type: 'MULTISELECT',
+        scope: 'VARIANT',
+        options: ['A', 'B'],
+        isFilterable: true,
+      },
+    ] as never);
+
+    await expect(catalog.list({ variant: { tags: 'A' } })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(catalog.list({ variant: { 'Color!': 'Negro' } })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    // Express simple query parser: malformed bracket notation remains a flat key.
+    await expect(catalog.list({ 'variant[Color!]': 'Negro' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    // Swagger/deepObject can also arrive with an accidentally nested variant object.
+    await expect(
+      catalog.list({ variant: { variant: { color: 'Negro' } } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('filters color and size on the same active variant and returns only matching variants', async () => {
     vi.mocked(prisma.product.findMany).mockResolvedValue([]);
     vi.mocked(categories.getAttributeSchema).mockResolvedValue([

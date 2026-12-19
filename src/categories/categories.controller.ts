@@ -58,9 +58,9 @@ export class AdminCategoriesController {
   }
 
   @Put(':id/attribute-definitions')
-  @ApiOperation({ summary: 'Reemplaza los atributos asignados a una categoría', description: 'Envía los IDs definitivos; la asignación se actualiza en una transacción.' })
+  @ApiOperation({ summary: 'Reemplaza los atributos asignados a una categoría', description: 'Envía attributes con attributeDefinitionId y scope (PRODUCT o VARIANT); la asignación se actualiza en una transacción.' })
   setAttributes(@Param('id') id: string, @Body() dto: SetCategoryAttributesDto) {
-    return this.categories.setAttributes(id, dto.attributeDefinitionIds);
+    return this.categories.setAttributes(id, dto.attributes);
   }
 
   @Delete(':id')

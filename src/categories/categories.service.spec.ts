@@ -22,9 +22,21 @@ describe('CategoriesService', () => {
       categories.get(where.id) as never,
     );
     vi.mocked(prisma.categoryAttributeDefinition.findMany).mockResolvedValue([
-      { attributeDefinition: { id: 'material-id', key: 'material' } },
-      { attributeDefinition: { id: 'size-id', key: 'size' } },
-      { attributeDefinition: { id: 'material-id', key: 'material' } },
+      {
+        categoryId: 'child-id',
+        scope: 'VARIANT',
+        attributeDefinition: { id: 'material-id', key: 'material', label: 'Material' },
+      },
+      {
+        categoryId: 'parent-id',
+        scope: 'PRODUCT',
+        attributeDefinition: { id: 'size-id', key: 'size', label: 'Talla' },
+      },
+      {
+        categoryId: 'root-id',
+        scope: 'PRODUCT',
+        attributeDefinition: { id: 'material-id', key: 'material', label: 'Material' },
+      },
     ] as never);
 
     const result = await service.getAttributeSchema('child-id');
@@ -33,6 +45,7 @@ describe('CategoriesService', () => {
       expect.objectContaining({ where: { categoryId: { in: ['child-id', 'parent-id', 'root-id'] } } }),
     );
     expect(result.map(({ id }) => id)).toEqual(['material-id', 'size-id']);
+    expect(result.find(({ id }) => id === 'material-id')?.scope).toBe('VARIANT');
   });
 
   it('does not inherit attributes from deleted ancestors', async () => {

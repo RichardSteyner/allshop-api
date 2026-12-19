@@ -2,6 +2,7 @@ import 'dotenv/config';
 import argon2 from 'argon2';
 import { PrismaPg } from '@prisma/adapter-pg';
 import {
+  AttributeScope,
   AttributeType,
   PrismaClient,
 } from '../src/generated/prisma/client.js';
@@ -52,6 +53,7 @@ async function seed(): Promise<void> {
       key: 'sabor',
       label: 'Sabor',
       type: AttributeType.SELECT,
+      scope: AttributeScope.PRODUCT,
       options: ['Pollo', 'Carne', 'Pescado'],
       isFilterable: true,
       showInCard: true,
@@ -61,6 +63,7 @@ async function seed(): Promise<void> {
       key: 'peso_neto',
       label: 'Peso neto',
       type: AttributeType.NUMBER,
+      scope: AttributeScope.VARIANT,
       options: [],
       unit: 'kg',
       isFilterable: true,
@@ -71,9 +74,30 @@ async function seed(): Promise<void> {
       key: 'material',
       label: 'Material',
       type: AttributeType.TEXT,
+      scope: AttributeScope.PRODUCT,
       options: [],
       isFilterable: true,
       showInCard: true,
+      categorySlug: 'ropa',
+    },
+    {
+      key: 'color',
+      label: 'Color',
+      type: AttributeType.SELECT,
+      scope: AttributeScope.VARIANT,
+      options: ['Negro', 'Azul', 'Blanco', 'Rojo'],
+      isFilterable: true,
+      showInCard: false,
+      categorySlug: 'ropa',
+    },
+    {
+      key: 'talla',
+      label: 'Talla',
+      type: AttributeType.SELECT,
+      scope: AttributeScope.VARIANT,
+      options: ['XS', 'S', 'M', 'L', 'XL', 'XXL'],
+      isFilterable: true,
+      showInCard: false,
       categorySlug: 'ropa',
     },
   ] as const;
@@ -110,26 +134,12 @@ async function seed(): Promise<void> {
           attributeDefinitionId: attribute.id,
         },
       },
-      update: {},
-      create: { categoryId, attributeDefinitionId: attribute.id },
+      update: { scope: definition.scope },
+      create: { categoryId, attributeDefinitionId: attribute.id, scope: definition.scope },
     });
   }
 
-  const clothingCategoryId = categoryIds.get('ropa');
-  const variantOptionDefinitions = await prisma.attributeDefinition.findMany({
-    where: { key: { in: ['color', 'talla'] } },
-    select: { id: true },
-  });
-  if (clothingCategoryId && variantOptionDefinitions.length) {
-    await prisma.categoryAttributeDefinition.deleteMany({
-      where: {
-        categoryId: clothingCategoryId,
-        attributeDefinitionId: { in: variantOptionDefinitions.map(({ id }) => id) },
-      },
-    });
-  }
-
-  const settings = {
+const settings = {
     whatsapp_number: '',
     whatsapp_message_template:
       'Hola, quisiera hacer este pedido ({code}):\n\n{items}\n\nTotal referencial: {total}\n{nota}\n\nQuedo atento(a) a la disponibilidad y la forma de pago. ¡Gracias!',

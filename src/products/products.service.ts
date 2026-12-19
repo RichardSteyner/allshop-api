@@ -57,8 +57,8 @@ const productSelect = {
     orderBy: [{ sortOrder: 'asc' as const }, { createdAt: 'asc' as const }],
     select: {
       id: true,
-      variantId: true,
       storageKey: true,
+      imageLinks: { select: { variantId: true, isPrimary: true } },
       altText: true,
       sortOrder: true,
       isPrimary: true,
@@ -127,8 +127,17 @@ export class ProductsService {
       ...fields
     } = dto;
     const attributes = inputAttributes ?? {};
-    await this.validateAttributes(dto.categoryId, attributes);
+    const schema = await this.categories.getAttributeSchema(dto.categoryId);
+    this.attributesValidator.validate(
+      schema.filter(({ scope }) => scope === 'PRODUCT'),
+      attributes,
+      'atributo de producto',
+    );
     const variants = this.prepareVariants(variantDtos);
+    this.validateVariantOptions(
+      schema.filter(({ scope }) => scope === 'VARIANT'),
+      variants,
+    );
     const slug = await this.uniqueSlug(dto.slug ?? dto.name);
     const product = await this.prisma.product.create({
       data: {
@@ -158,7 +167,16 @@ export class ProductsService {
     if (newBrandId) {
       await this.assertBrand(newBrandId);
     }
-    await this.validateAttributes(categoryId, attributes);
+    const schema = await this.categories.getAttributeSchema(categoryId);
+    this.attributesValidator.validate(
+      schema.filter(({ scope }) => scope === 'PRODUCT'),
+      attributes,
+      'atributo de producto',
+    );
+    this.validateVariantOptions(
+      schema.filter(({ scope }) => scope === 'VARIANT'),
+      current.variants,
+    );
 
     const slugInput = dto.slug ?? (dto.name ? dto.name : undefined);
     const slug = slugInput ? await this.uniqueSlug(slugInput, id) : undefined;
@@ -186,7 +204,7 @@ export class ProductsService {
       where: { id },
       include: {
         variants: { where: { deletedAt: null }, orderBy: { sortOrder: 'asc' } },
-        images: { orderBy: { sortOrder: 'asc' } },
+        images: { include: { imageLinks: true }, orderBy: { sortOrder: 'asc' } },
       },
     });
     if (!source) {
@@ -231,19 +249,35 @@ export class ProductsService {
         });
         variantIds.set(variant.id, copy.id);
       }
-      if (source.images.length) {
-        await transaction.productImage.createMany({
-          data: source.images.map((image) => ({
+      for (const image of source.images) {
+        const duplicatedImage = await transaction.productImage.create({
+          data: {
             productId: duplicated.id,
-            variantId: image.variantId ? (variantIds.get(image.variantId) ?? null) : null,
             storageKey: image.storageKey,
             altText: image.altText,
             sortOrder: image.sortOrder,
             isPrimary: image.isPrimary,
             width: image.width,
             height: image.height,
-          })),
+          },
+          select: { id: true },
         });
+        const imageLinks = image.imageLinks
+          .map((link) => ({
+            imageId: duplicatedImage.id,
+            productId: duplicated.id,
+            variantId: variantIds.get(link.variantId),
+            isPrimary: link.isPrimary,
+          }))
+          .filter((link): link is {
+            imageId: string;
+            productId: string;
+            variantId: string;
+            isPrimary: boolean;
+          } => Boolean(link.variantId));
+        if (imageLinks.length) {
+          await transaction.productImageVariant.createMany({ data: imageLinks });
+        }
       }
       return transaction.product.findUniqueOrThrow({
         where: { id: duplicated.id },
@@ -269,8 +303,16 @@ export class ProductsService {
   }
 
   async addVariant(productId: string, dto: CreateVariantDto) {
-    await this.assertProduct(productId);
+    const product = await this.findAdmin(productId);
+    if (product.deletedAt) {
+      throw new NotFoundException('Producto no encontrado');
+    }
     const optionValues = this.normalizeVariantOptions(dto.optionValues);
+    const schema = await this.categories.getAttributeSchema(product.categoryId);
+    this.validateVariantOptions(
+      schema.filter(({ scope }) => scope === 'VARIANT'),
+      [...product.variants, { optionValues }],
+    );
     await this.assertUniqueVariantOptions(productId, optionValues);
     const variant = await this.prisma.$transaction(async (transaction) => {
       if (dto.isDefault) {
@@ -293,12 +335,30 @@ export class ProductsService {
   }
 
   async updateVariant(productId: string, variantId: string, dto: UpdateVariantDto) {
-    await this.assertVariant(productId, variantId);
+    const product = await this.findAdmin(productId);
+    const currentVariant = product.variants.find((variant) => variant.id === variantId);
+    if (!currentVariant) {
+      throw new NotFoundException('Variante no encontrada');
+    }
     const { optionValues, ...fields } = dto;
     const normalizedOptions =
       optionValues !== undefined ? this.normalizeVariantOptions(optionValues) : undefined;
+    const schema = await this.categories.getAttributeSchema(product.categoryId);
+    const resultingVariants = product.variants.map((variant) => ({
+      optionValues:
+        variant.id === variantId
+          ? (normalizedOptions ?? (variant.optionValues as Record<string, unknown>))
+          : (variant.optionValues as Record<string, unknown>),
+    }));
+    this.validateVariantOptions(
+      schema.filter(({ scope }) => scope === 'VARIANT'),
+      resultingVariants,
+    );
     if (normalizedOptions) {
       await this.assertUniqueVariantOptions(productId, normalizedOptions, variantId);
+    }
+    if (dto.isDefault === false && currentVariant.isDefault) {
+      throw new BadRequestException('La variante predeterminada debe reemplazarse, no desmarcarse directamente');
     }
     return this.prisma.$transaction(async (transaction) => {
       if (dto.isDefault) {
@@ -331,6 +391,7 @@ export class ProductsService {
     }
     const target = active.find((variant) => variant.id === variantId);
     await this.prisma.$transaction(async (transaction) => {
+      await transaction.productImageVariant.deleteMany({ where: { variantId } });
       await transaction.productVariant.update({
         where: { id: variantId },
         data: { deletedAt: new Date(), isDefault: false },
@@ -364,9 +425,27 @@ export class ProductsService {
     return this.findAdmin(productId);
   }
 
-  private async validateAttributes(categoryId: string, attributes: Record<string, unknown>) {
-    const rules = await this.categories.getAttributeSchema(categoryId);
-    this.attributesValidator.validate(rules, attributes);
+  private validateVariantOptions(
+    rules: import('./product-attributes.validator.js').AttributeRule[],
+    variants: Array<{ optionValues: unknown }>,
+  ): void {
+    const normalized = variants.map(({ optionValues }) =>
+      this.normalizeVariantOptions(optionValues as Record<string, unknown> | null | undefined),
+    );
+    // Variant dimensions are optional per product, but once a product chooses
+    // a dimension every active variant must provide it consistently.
+    const optionalRules = rules.map((rule) => ({ ...rule, isRequired: false }));
+    for (const options of normalized) {
+      this.attributesValidator.validate(optionalRules, options, 'opción de variante');
+    }
+    const signatures = normalized.map((options) =>
+      JSON.stringify(Object.keys(options).sort()),
+    );
+    if (new Set(signatures).size > 1) {
+      throw new BadRequestException(
+        'Todas las variantes de un producto deben utilizar las mismas dimensiones de opción',
+      );
+    }
   }
 
   private prepareVariants(variants: CreateVariantDto[]): CreateVariantDto[] {
@@ -478,16 +557,6 @@ export class ProductsService {
     });
     if (!brand) {
       throw new BadRequestException('La marca no existe o está eliminada');
-    }
-  }
-
-  private async assertProduct(id: string): Promise<void> {
-    const product = await this.prisma.product.findFirst({
-      where: { id, deletedAt: null },
-      select: { id: true },
-    });
-    if (!product) {
-      throw new NotFoundException('Producto no encontrado');
     }
   }
 

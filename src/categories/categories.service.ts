@@ -120,22 +120,39 @@ export class CategoriesService {
     return this.prisma.category.update({ where: { id }, data });
   }
 
-  async setAttributes(id: string, definitionIds: string[]) {
+  async setAttributes(
+    id: string,
+    assignments: Array<{ attributeDefinitionId: string; scope: 'PRODUCT' | 'VARIANT' }>,
+  ) {
     await this.findOne(id);
+    const definitionIds = assignments.map(({ attributeDefinitionId }) => attributeDefinitionId);
+    if (new Set(definitionIds).size !== definitionIds.length) {
+      throw new BadRequestException('No repitas una definición de atributo');
+    }
     const existing = await this.prisma.attributeDefinition.findMany({
       where: { id: { in: definitionIds } },
-      select: { id: true },
+      select: { id: true, type: true },
     });
     if (existing.length !== definitionIds.length) {
       throw new BadRequestException('Una o más definiciones de atributo no existen');
     }
+    const definitionsById = new Map(existing.map((definition) => [definition.id, definition]));
+    if (
+      assignments.some(
+        ({ attributeDefinitionId, scope }) =>
+          scope === 'VARIANT' && definitionsById.get(attributeDefinitionId)?.type === 'MULTISELECT',
+      )
+    ) {
+      throw new BadRequestException('Las definiciones VARIANT deben tener un único valor por variante; MULTISELECT no está permitido');
+    }
     await this.prisma.$transaction(async (transaction) => {
       await transaction.categoryAttributeDefinition.deleteMany({ where: { categoryId: id } });
-      if (definitionIds.length) {
+      if (assignments.length) {
         await transaction.categoryAttributeDefinition.createMany({
-          data: definitionIds.map((attributeDefinitionId) => ({
+          data: assignments.map(({ attributeDefinitionId, scope }) => ({
             categoryId: id,
             attributeDefinitionId,
+            scope,
           })),
         });
       }
@@ -163,9 +180,23 @@ export class CategoriesService {
       include: { attributeDefinition: true },
       orderBy: { attributeDefinition: { sortOrder: 'asc' } },
     });
-    const unique = new Map(
-      assignments.map(({ attributeDefinition }) => [attributeDefinition.id, attributeDefinition]),
+    // Category IDs are ordered from the requested category to its ancestors.
+    // The nearest assignment wins when a child intentionally overrides its parent's scope.
+    const categoryDepth = new Map(categoryIds.map((categoryId, index) => [categoryId, index]));
+    const ordered = [...assignments].sort(
+      (left, right) =>
+        (categoryDepth.get(left.categoryId) ?? Number.MAX_SAFE_INTEGER) -
+        (categoryDepth.get(right.categoryId) ?? Number.MAX_SAFE_INTEGER),
     );
+    const unique = new Map<string, (typeof assignments)[number]['attributeDefinition'] & { scope: 'PRODUCT' | 'VARIANT' }>();
+    for (const assignment of ordered) {
+      if (!unique.has(assignment.attributeDefinitionId)) {
+        unique.set(assignment.attributeDefinitionId, {
+          ...assignment.attributeDefinition,
+          scope: assignment.scope,
+        });
+      }
+    }
     return [...unique.values()];
   }
 

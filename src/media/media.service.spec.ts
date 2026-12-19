@@ -61,4 +61,82 @@ describe('MediaService', () => {
       expect(variant.url).toContain(variant.storageKey);
     }
   });
+
+  it('associates one image with multiple variants and supports a variant-specific primary image', async () => {
+    const transaction = {
+      productImage: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        create: vi.fn().mockResolvedValue({ id: 'image-id' }),
+        findUniqueOrThrow: vi.fn().mockResolvedValue({ id: 'image-id' }),
+        findFirst: vi.fn().mockResolvedValue(null),
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'image-id',
+            productId: 'product-id',
+            storageKey: 'products/product-id/image-id/800.webp',
+            altText: 'Polo negro',
+            sortOrder: 0,
+            isPrimary: false,
+            width: 800,
+            height: 533,
+            imageLinks: [
+              { variantId: 'variant-s', isPrimary: true },
+              { variantId: 'variant-m', isPrimary: false },
+            ],
+          },
+        ]),
+      },
+      productImageVariant: {
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+        createMany: vi.fn().mockResolvedValue({ count: 2 }),
+        findFirst: vi.fn().mockResolvedValue({ imageId: 'image-id' }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const prisma = {
+      product: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'product-id' }),
+      },
+      productVariant: {
+        findMany: vi.fn().mockResolvedValue([
+          { id: 'variant-s' },
+          { id: 'variant-m' },
+        ]),
+      },
+      $transaction: vi.fn(async (callback: (tx: typeof transaction) => Promise<unknown>) =>
+        callback(transaction),
+      ),
+    } as unknown as PrismaService;
+    const media = new MediaService(prisma, {} as StorageService);
+
+    const result = await media.associate('product-id', {
+      images: [
+        {
+          storageKey: 'products/product-id/image-id/800.webp',
+          variantIds: ['variant-s', 'variant-m'],
+          primaryForVariantIds: ['variant-s'],
+          altText: 'Polo negro',
+        },
+      ],
+    });
+
+    expect(transaction.productImageVariant.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          imageId: 'image-id',
+          productId: 'product-id',
+          variantId: 'variant-s',
+          isPrimary: true,
+        },
+        {
+          imageId: 'image-id',
+          productId: 'product-id',
+          variantId: 'variant-m',
+          isPrimary: false,
+        },
+      ],
+    });
+    expect(result[0].imageLinks).toHaveLength(2);
+  });
+
 });

@@ -11,6 +11,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 
 type PublicQuery = Record<string, unknown>;
 type SortOrder = 'relevance' | 'price_asc' | 'price_desc' | 'newest' | 'name';
+type CategorySchemaEntry = {
+  categoryId: string;
+  definitions: Awaited<ReturnType<CategoriesService['getAttributeSchema']>>;
+};
 
 const publicProductSelect = {
   id: true,
@@ -46,8 +50,8 @@ const publicProductSelect = {
     orderBy: [{ sortOrder: 'asc' as const }, { createdAt: 'asc' as const }],
     select: {
       id: true,
-      variantId: true,
       storageKey: true,
+      imageLinks: { select: { variantId: true, isPrimary: true } },
       altText: true,
       sortOrder: true,
       isPrimary: true,
@@ -97,9 +101,29 @@ export class CatalogService {
       throw new BadRequestException('availability no es válido');
     }
 
-    const attributeFilters = await this.attributeFilters(rawQuery, categoryIds);
-    const and: Prisma.ProductWhereInput[] = [...attributeFilters];
-    const variantOptionFilters = this.extractVariantOptionFilters(rawQuery);
+    const [attributeFilterResult, variantFilterResult] = await Promise.all([
+      this.attributeFilters(rawQuery, categoryIds),
+      this.resolveVariantOptionFilters(rawQuery, categoryIds),
+    ]);
+    let effectiveCategoryIds = categoryIds;
+    for (const scopedCategoryIds of [
+      attributeFilterResult.categoryIds,
+      variantFilterResult.categoryIds,
+    ]) {
+      if (scopedCategoryIds) {
+        effectiveCategoryIds = effectiveCategoryIds
+          ? effectiveCategoryIds.filter((id) => scopedCategoryIds.includes(id))
+          : scopedCategoryIds;
+      }
+    }
+    if (
+      (attributeFilterResult.categoryIds || variantFilterResult.categoryIds) &&
+      effectiveCategoryIds?.length === 0
+    ) {
+      return { items: [], total: 0, page, pageSize };
+    }
+    const and: Prisma.ProductWhereInput[] = [...attributeFilterResult.filters];
+    const variantOptionFilters = variantFilterResult.filters;
     const priceFilter: Prisma.IntFilter = {
       ...(minPrice !== undefined ? { gte: minPrice } : {}),
       ...(maxPrice !== undefined ? { lte: maxPrice } : {}),
@@ -116,7 +140,8 @@ export class CatalogService {
     const where: Prisma.ProductWhereInput = {
       status: ProductStatus.ACTIVE,
       deletedAt: null,
-      ...(categoryIds ? { categoryId: { in: categoryIds } } : {}),
+      category: { isActive: true, deletedAt: null },
+      ...(effectiveCategoryIds ? { categoryId: { in: effectiveCategoryIds } } : {}),
       ...(brandSlug ? { brand: { slug: brandSlug, isActive: true, deletedAt: null } } : {}),
       ...(featured !== undefined ? { isFeatured: featured } : {}),
       variants: {
@@ -142,9 +167,19 @@ export class CatalogService {
       where.id = { in: relevanceIds };
     }
 
+    const listSelect = {
+      ...publicProductSelect,
+      variants: {
+        ...publicProductSelect.variants,
+        where: {
+          deletedAt: null,
+          ...(variantConditions.length ? { AND: variantConditions } : {}),
+        },
+      },
+    } satisfies Prisma.ProductSelect;
     const products = await this.prisma.product.findMany({
       where,
-      select: publicProductSelect,
+      select: listSelect,
       orderBy:
         sort === 'newest'
           ? [{ createdAt: 'desc' }, { name: 'asc' }]
@@ -173,6 +208,7 @@ export class CatalogService {
         slug,
         status: ProductStatus.ACTIVE,
         deletedAt: null,
+        category: { isActive: true, deletedAt: null },
         variants: { some: { deletedAt: null } },
       },
       select: publicProductSelect,
@@ -185,6 +221,7 @@ export class CatalogService {
     const related = await this.prisma.product.findMany({
       where: {
         categoryId: product.categoryId,
+        category: { isActive: true, deletedAt: null },
         id: { not: product.id },
         status: ProductStatus.ACTIVE,
         deletedAt: null,
@@ -197,14 +234,26 @@ export class CatalogService {
     return {
       ...this.toPublicProduct(product, true),
       attributes: definitions
-        .filter(({ key }) => Object.hasOwn(attributes, key))
-        .map(({ id, key, label, type, unit }) => ({
+        .filter(({ key, scope }) => scope === 'PRODUCT' && Object.hasOwn(attributes, key))
+        .map(({ id, key, label, type, unit, showInCard }) => ({
           id,
           key,
           label,
           type,
           unit,
+          showInCard,
           value: attributes[key],
+        })),
+      variantOptionDefinitions: definitions
+        .filter(({ scope }) => scope === 'VARIANT')
+        .map(({ id, key, label, type, options, unit, isFilterable }) => ({
+          id,
+          key,
+          label,
+          type,
+          options,
+          unit,
+          isFilterable,
         })),
       related: related.map((item) => this.toPublicProduct(item, false)),
     };
@@ -219,13 +268,14 @@ export class CatalogService {
       where: {
         status: ProductStatus.ACTIVE,
         deletedAt: null,
+        category: { isActive: true, deletedAt: null },
         variants: { some: { deletedAt: null } },
         ...(categoryIds ? { categoryId: { in: categoryIds } } : {}),
       },
       select: {
         id: true,
-        brand: { select: { id: true, name: true, slug: true } },
         categoryId: true,
+        brand: { select: { id: true, name: true, slug: true } },
         attributes: true,
         variants: {
           where: { deletedAt: null },
@@ -233,42 +283,52 @@ export class CatalogService {
         },
       },
     });
+    const schemas = await this.categorySchemas(categoryIds);
+    const definitionGroups = new Map<string, {
+      definition: CategorySchemaEntry['definitions'][number];
+      categoryIds: Set<string>;
+    }>();
+    for (const schema of schemas) {
+      for (const definition of schema.definitions) {
+        if (!definition.isFilterable) {
+          continue;
+        }
+        const groupKey = `${definition.scope}:${definition.key}`;
+        const group = definitionGroups.get(groupKey) ?? {
+          definition,
+          categoryIds: new Set<string>(),
+        };
+        group.categoryIds.add(schema.categoryId);
+        definitionGroups.set(groupKey, group);
+      }
+    }
+    const productDefinitions = [...definitionGroups.entries()]
+      .filter(([key]) => key.startsWith('PRODUCT:'))
+      .map(([, group]) => group);
+    const variantDefinitions = [...definitionGroups.entries()]
+      .filter(([key]) => key.startsWith('VARIANT:'))
+      .map(([, group]) => group);
+
     const brands = new Map<string, { id: string; name: string; slug: string }>();
     const prices: number[] = [];
-    const variantOptionCounts = new Map<string, Map<string, Set<string>>>();
     for (const product of products) {
       if (product.brand) {
         brands.set(product.brand.id, product.brand);
       }
       for (const variant of product.variants) {
         prices.push(variant.priceCents);
-        const options = variant.optionValues as Record<string, unknown>;
-        for (const [key, value] of Object.entries(options)) {
-          if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
-            continue;
-          }
-          const label = String(value);
-          const counts = variantOptionCounts.get(key) ?? new Map<string, Set<string>>();
-          const productIds = counts.get(label) ?? new Set<string>();
-          productIds.add(product.id);
-          counts.set(label, productIds);
-          variantOptionCounts.set(key, counts);
-        }
       }
     }
 
-    const definitions = categoryIds
-      ? (await Promise.all(categoryIds.map((id) => this.categories.getAttributeSchema(id))))
-          .flat()
-          .filter(({ isFilterable }) => isFilterable)
-      : await this.prisma.attributeDefinition.findMany({ where: { isFilterable: true } });
-    const uniqueDefinitions = [...new Map(definitions.map((item) => [item.id, item])).values()];
-    const attributes = uniqueDefinitions.map((definition) => {
+    const productAttributes = productDefinitions.map(({ definition, categoryIds: scopedIds }) => {
       const counts = new Map<string, number>();
       for (const product of products) {
-        const values = (product.attributes as Record<string, unknown>)[definition.key];
-        const list = Array.isArray(values) ? values : values === undefined ? [] : [values];
-        for (const value of list) {
+        if (!scopedIds.has(product.categoryId)) {
+          continue;
+        }
+        const raw = (product.attributes as Record<string, unknown>)[definition.key];
+        const values = Array.isArray(raw) ? [...new Set(raw)] : raw === undefined ? [] : [raw];
+        for (const value of values) {
           if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
             continue;
           }
@@ -281,38 +341,82 @@ export class CatalogService {
         label: definition.label,
         type: definition.type,
         unit: definition.unit,
+        options: definition.options,
         values: [...counts].map(([value, count]) => ({ value, count })),
+      };
+    });
+
+    const variantOptions = variantDefinitions.map(({ definition, categoryIds: scopedIds }) => {
+      const counts = new Map<string, Set<string>>();
+      for (const product of products) {
+        if (!scopedIds.has(product.categoryId)) {
+          continue;
+        }
+        for (const variant of product.variants) {
+          const value = (variant.optionValues as Record<string, unknown>)[definition.key];
+          if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+            continue;
+          }
+          const label = String(value);
+          const productIds = counts.get(label) ?? new Set<string>();
+          productIds.add(product.id);
+          counts.set(label, productIds);
+        }
+      }
+      return {
+        key: definition.key,
+        label: definition.label,
+        type: definition.type,
+        unit: definition.unit,
+        options: definition.options,
+        values: [...counts].map(([value, productIds]) => ({ value, count: productIds.size })),
       };
     });
 
     return {
       brands: [...brands.values()],
       priceRange: prices.length ? { min: Math.min(...prices), max: Math.max(...prices) } : null,
-      attributes,
-      variantOptions: [...variantOptionCounts].map(([key, values]) => ({
-        key,
-        label: this.optionLabel(key),
-        values: [...values].map(([value, productIds]) => ({ value, count: productIds.size })),
-      })),
+      productAttributes,
+      variantOptions,
     };
+  }
+
+  private async categorySchemas(categoryIds?: string[]): Promise<CategorySchemaEntry[]> {
+    const ids = categoryIds ??
+      (
+        await this.prisma.category.findMany({
+          where: { isActive: true, deletedAt: null },
+          select: { id: true },
+        })
+      ).map(({ id }) => id);
+    return Promise.all(
+      ids.map(async (categoryId) => ({
+        categoryId,
+        definitions: await this.categories.getAttributeSchema(categoryId),
+      })),
+    );
   }
 
   private async attributeFilters(
     rawQuery: PublicQuery,
     categoryIds?: string[],
-  ): Promise<Prisma.ProductWhereInput[]> {
+  ): Promise<{ filters: Prisma.ProductWhereInput[]; categoryIds?: string[] }> {
     const requested = this.extractAttributeFilters(rawQuery);
     if (!requested.length) {
-      return [];
+      return { filters: [] };
     }
-    const definitions = categoryIds
-      ? (await Promise.all(categoryIds.map((id) => this.categories.getAttributeSchema(id)))).flat()
-      : await this.prisma.attributeDefinition.findMany({ where: { isFilterable: true } });
-    const uniqueDefinitions = new Map(definitions.map((definition) => [definition.key, definition]));
-    return requested.map(([key, rawValue]) => {
-      const definition = uniqueDefinitions.get(key);
-      if (!definition?.isFilterable) {
-        throw new BadRequestException(`El atributo ${key} no es filtrable en esta categoría`);
+    const schemas = await this.categorySchemas(categoryIds);
+    const definitionsByKey = new Map(
+      schemas.flatMap(({ definitions }) =>
+        definitions
+          .filter(({ isFilterable, scope }) => isFilterable && scope === 'PRODUCT')
+          .map((definition) => [definition.key, definition] as const),
+      ),
+    );
+    const filters = requested.map(([key, rawValue]) => {
+      const definition = definitionsByKey.get(key);
+      if (!definition) {
+        throw new BadRequestException(`El atributo ${key} no está definido como filtrable en PRODUCT`);
       }
       const value = this.coerceAttributeValue(definition.type, rawValue);
       if (
@@ -328,6 +432,19 @@ export class CatalogService {
           : { path: [key], equals: value as Prisma.InputJsonValue };
       return { attributes: jsonFilter };
     });
+    const supportedCategoryIds = schemas
+      .filter(({ definitions }) =>
+        requested.every(([key]) =>
+          definitions.some(
+            (definition) =>
+              definition.key === key &&
+              definition.scope === 'PRODUCT' &&
+              definition.isFilterable,
+          ),
+        ),
+      )
+      .map(({ categoryId: id }) => id);
+    return { filters, categoryIds: supportedCategoryIds };
   }
 
   private extractAttributeFilters(query: PublicQuery): Array<[string, string]> {
@@ -368,18 +485,58 @@ export class CatalogService {
         filters.push([match[1], value]);
       }
     }
-    if (filters.some(([key]) => !/^[a-z][a-z0-9_]*$/.test(key))) {
-      throw new BadRequestException('La clave de opción de variante no es válida');
-    }
     if (new Set(filters.map(([key]) => key)).size !== filters.length) {
       throw new BadRequestException('No repitas un filtro de opción de variante');
     }
     return filters;
   }
 
-  private optionLabel(key: string): string {
-    const labels: Record<string, string> = { color: 'Color', talla: 'Talla' };
-    return labels[key] ?? key.replaceAll('_', ' ');
+  private async resolveVariantOptionFilters(
+    query: PublicQuery,
+    categoryIds?: string[],
+  ): Promise<{
+    filters: Array<[string, string | number | boolean]>;
+    categoryIds?: string[];
+  }> {
+    const requested = this.extractVariantOptionFilters(query);
+    if (!requested.length) {
+      return { filters: [] };
+    }
+    const schemas = await this.categorySchemas(categoryIds);
+    const definitionsByKey = new Map(
+      schemas.flatMap(({ definitions }) =>
+        definitions
+          .filter(({ isFilterable, scope }) => isFilterable && scope === 'VARIANT')
+          .map((definition) => [definition.key, definition] as const),
+      ),
+    );
+    const filters = requested.map(([key, rawValue]) => {
+      const definition = definitionsByKey.get(key);
+      if (!definition) {
+        throw new BadRequestException(`La opción de variante ${key} no está definida como filtrable en VARIANT`);
+      }
+      const value = this.coerceAttributeValue(definition.type, rawValue);
+      if (
+        definition.type === AttributeType.SELECT &&
+        !this.allowedOptions(definition.options).includes(String(value))
+      ) {
+        throw new BadRequestException(`Valor no permitido para la opción de variante ${key}`);
+      }
+      return [key, value] as [string, string | number | boolean];
+    });
+    const supportedCategoryIds = schemas
+      .filter(({ definitions }) =>
+        requested.every(([key]) =>
+          definitions.some(
+            (definition) =>
+              definition.key === key &&
+              definition.scope === 'VARIANT' &&
+              definition.isFilterable,
+          ),
+        ),
+      )
+      .map(({ categoryId: id }) => id);
+    return { filters, categoryIds: supportedCategoryIds };
   }
 
   private coerceAttributeValue(type: AttributeType, value: string): string | number | boolean {
@@ -418,9 +575,18 @@ export class CatalogService {
       brand: product.brand,
       category: product.category,
       variants: product.variants,
-      images: product.images.map(({ storageKey, ...image }) => ({
+      images: product.images.map(({ storageKey, imageLinks, ...image }) => ({
         ...image,
+        variantIds: imageLinks.map(({ variantId }) => variantId),
+        primaryForVariantIds: imageLinks
+          .filter(({ isPrimary }) => isPrimary)
+          .map(({ variantId }) => variantId),
         url: `${this.mediaBaseUrl}/${storageKey.split('/').map(encodeURIComponent).join('/')}`,
+        urls: {
+          small: `${this.mediaBaseUrl}/${storageKey.replace(/\/800\.webp$/, '/400.webp').split('/').map(encodeURIComponent).join('/')}`,
+          medium: `${this.mediaBaseUrl}/${storageKey.split('/').map(encodeURIComponent).join('/')}`,
+          large: `${this.mediaBaseUrl}/${storageKey.replace(/\/800\.webp$/, '/1600.webp').split('/').map(encodeURIComponent).join('/')}`,
+        },
       })),
     };
   }

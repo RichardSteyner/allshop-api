@@ -7,10 +7,11 @@ import { CatalogService } from './catalog.service.js';
 describe('CatalogService', () => {
   const prisma = {
     product: { findMany: vi.fn() },
-    attributeDefinition: { findMany: vi.fn() },
+    category: { findMany: vi.fn() },
   } as unknown as PrismaService;
   const categories = {
     publicSubtreeIds: vi.fn(),
+    getAttributeSchema: vi.fn().mockResolvedValue([]),
   } as unknown as CategoriesService;
   const config = {
     getOrThrow: vi.fn(() => 'https://api.example.test/media'),
@@ -19,6 +20,8 @@ describe('CatalogService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(prisma.category.findMany).mockResolvedValue([{ id: 'category-id' }] as never);
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([]);
     catalog = new CatalogService(prisma, categories, config);
   });
 
@@ -34,12 +37,13 @@ describe('CatalogService', () => {
   });
 
   it('filters only on declared filterable attribute options', async () => {
-    vi.mocked(prisma.attributeDefinition.findMany).mockResolvedValue([
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([
       {
         id: 'attribute-id',
         key: 'color',
         label: 'Color',
         type: 'SELECT',
+        scope: 'PRODUCT',
         options: ['Rojo', 'Azul'],
         unit: null,
         isRequired: false,
@@ -63,8 +67,18 @@ describe('CatalogService', () => {
     expect(query.where.AND[0].attributes).toEqual({ path: ['color'], equals: 'Rojo' });
   });
 
-  it('filters color and size on the same active variant', async () => {
+  it('filters color and size on the same active variant and returns only matching variants', async () => {
     vi.mocked(prisma.product.findMany).mockResolvedValue([]);
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([
+      {
+        id: 'color-id', key: 'color', label: 'Color', type: 'SELECT',
+        scope: 'VARIANT', options: ['Negro', 'Azul'], isFilterable: true,
+      },
+      {
+        id: 'size-id', key: 'talla', label: 'Talla', type: 'SELECT',
+        scope: 'VARIANT', options: ['M', 'L'], isFilterable: true,
+      },
+    ] as never);
 
     await catalog.list({
       variant: { color: 'Negro', talla: 'M' },
@@ -87,6 +101,10 @@ describe('CatalogService', () => {
       { optionValues: { path: ['color'], equals: 'Negro' } },
       { optionValues: { path: ['talla'], equals: 'M' } },
     ]);
+    const select = vi.mocked(prisma.product.findMany).mock.calls[0]?.[0] as {
+      select: { variants: { where: { AND: Array<Record<string, unknown>> } } };
+    };
+    expect(select.select.variants.where.AND).toEqual(query.where.variants.some.AND);
   });
 
   it('returns variant option facets separately from product attributes', async () => {
@@ -102,13 +120,34 @@ describe('CatalogService', () => {
         ],
       },
     ] as never);
-    vi.mocked(prisma.attributeDefinition.findMany).mockResolvedValue([
+    vi.mocked(categories.getAttributeSchema).mockResolvedValue([
       {
         id: 'material-id',
         key: 'material',
         label: 'Material',
         type: 'TEXT',
+        scope: 'PRODUCT',
         options: [],
+        unit: null,
+        isFilterable: true,
+      },
+      {
+        id: 'color-id',
+        key: 'color',
+        label: 'Color',
+        type: 'SELECT',
+        scope: 'VARIANT',
+        options: ['Negro', 'Azul'],
+        unit: null,
+        isFilterable: true,
+      },
+      {
+        id: 'size-id',
+        key: 'talla',
+        label: 'Talla',
+        type: 'SELECT',
+        scope: 'VARIANT',
+        options: ['M', 'L'],
         unit: null,
         isFilterable: true,
       },
@@ -120,18 +159,86 @@ describe('CatalogService', () => {
       {
         key: 'color',
         label: 'Color',
+        type: 'SELECT',
+        unit: null,
+        options: ['Negro', 'Azul'],
         values: [{ value: 'Negro', count: 1 }],
       },
       {
         key: 'talla',
         label: 'Talla',
+        type: 'SELECT',
+        unit: null,
+        options: ['M', 'L'],
         values: [
           { value: 'M', count: 1 },
           { value: 'L', count: 1 },
         ],
       },
     ]);
-    expect(result.attributes[0]).toMatchObject({ key: 'material', label: 'Material' });
+    expect(result.productAttributes[0]).toMatchObject({ key: 'material', label: 'Material' });
+  });
+
+
+  it('generates separate facets when a definition has different scopes across categories', async () => {
+    vi.mocked(prisma.category.findMany).mockResolvedValue([
+      { id: 'product-category' },
+      { id: 'variant-category' },
+    ] as never);
+    vi.mocked(categories.getAttributeSchema).mockImplementation(async (categoryId) =>
+      (categoryId === 'product-category'
+        ? [{
+            id: 'format-id',
+            key: 'format',
+            label: 'Format',
+            type: 'SELECT',
+            scope: 'PRODUCT',
+            options: ['A4'],
+            unit: null,
+            isFilterable: true,
+          }]
+        : [{
+            id: 'format-id',
+            key: 'format',
+            label: 'Format',
+            type: 'SELECT',
+            scope: 'VARIANT',
+            options: ['A4'],
+            unit: null,
+            isFilterable: true,
+          }]) as never,
+    );
+    vi.mocked(prisma.product.findMany).mockResolvedValue([
+      {
+        id: 'product-1',
+        categoryId: 'product-category',
+        brand: null,
+        attributes: { format: 'A4' },
+        variants: [{ priceCents: 1000, optionValues: {} }],
+      },
+      {
+        id: 'product-2',
+        categoryId: 'variant-category',
+        brand: null,
+        attributes: {},
+        variants: [{ priceCents: 2000, optionValues: { format: 'A4' } }],
+      },
+    ] as never);
+
+    const result = await catalog.filters({});
+
+    expect(result.productAttributes).toEqual([
+      expect.objectContaining({
+        key: 'format',
+        values: [{ value: 'A4', count: 1 }],
+      }),
+    ]);
+    expect(result.variantOptions).toEqual([
+      expect.objectContaining({
+        key: 'format',
+        values: [{ value: 'A4', count: 1 }],
+      }),
+    ]);
   });
 
   it('sorts matching products by their lowest active variant price', async () => {

@@ -11,26 +11,26 @@ export type AttributeRule = {
 
 @Injectable()
 export class ProductAttributesValidator {
-  validate(rules: AttributeRule[], attributes: Record<string, unknown>): void {
+  validate(rules: AttributeRule[], values: Record<string, unknown>, subject = 'atributo'): void {
     const rulesByKey = new Map(rules.map((rule) => [rule.key, rule]));
     const errors: string[] = [];
 
-    for (const key of Object.keys(attributes)) {
+    for (const key of Object.keys(values)) {
       if (!rulesByKey.has(key)) {
-        errors.push(`Atributo desconocido: ${key}`);
+        errors.push(`Clave ${subject} desconocida: ${key}`);
       }
     }
 
     for (const rule of rules) {
-      const value = attributes[rule.key];
+      const value = values[rule.key];
       if (value === undefined || value === null || value === '') {
         if (rule.isRequired) {
-          errors.push(`El atributo ${rule.label} es obligatorio`);
+          errors.push(`${subject} ${rule.label} es obligatorio`);
         }
         continue;
       }
       if (!this.matchesType(rule, value)) {
-        errors.push(`El atributo ${rule.label} no cumple el tipo u opciones permitidas`);
+        errors.push(`${subject} ${rule.label} no cumple el tipo u opciones permitidas`);
       }
     }
 
@@ -52,7 +52,8 @@ export class ProductAttributesValidator {
       case AttributeType.MULTISELECT:
         return (
           Array.isArray(value) &&
-          value.every((item) => typeof item === 'string' && this.allowedOptions(rule).includes(item))
+          value.every((item) => typeof item === 'string' && this.allowedOptions(rule).includes(item)) &&
+          new Set(value).size === value.length
         );
     }
   }

@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsInt,
@@ -17,10 +18,19 @@ export class AssociateImageDto {
   @IsString()
   storageKey!: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: [String], description: 'Variantes a las que se limita esta imagen. Omitir o enviar [] para una imagen general del producto.' })
   @IsOptional()
-  @IsUUID()
-  variantId?: string;
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  variantIds?: string[];
+
+  @ApiPropertyOptional({ type: [String], description: 'Variantes para las que esta imagen será la principal; deben estar incluidas en variantIds.' })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  primaryForVariantIds?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -69,10 +79,19 @@ export class ReorderImagesDto {
 }
 
 export class UpdateImageDto {
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ type: [String], description: 'Variantes a las que se limita esta imagen. Omitir o enviar [] para una imagen general del producto.' })
   @IsOptional()
-  @IsUUID()
-  variantId?: string;
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  variantIds?: string[];
+
+  @ApiPropertyOptional({ type: [String], description: 'Variantes para las que esta imagen será la principal; deben estar incluidas en variantIds.' })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  primaryForVariantIds?: string[];
 
   @ApiPropertyOptional()
   @IsOptional()

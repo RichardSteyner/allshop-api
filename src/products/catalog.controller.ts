@@ -11,7 +11,7 @@ export class CatalogController {
   @ApiOperation({
     summary: 'Lista productos activos con filtros y paginación',
     description:
-      'Filtra con q, category (slug e incluye descendientes), brand (slug), precios en céntimos, availability, featured, attr[clave] para atributos y variant[clave] para opciones de variante. pageSize máximo 50.',
+      'Filtra con q, category (slug e incluye descendientes), brand (slug), precios en céntimos, availability, featured, attr[clave] para definiciones PRODUCT y variant[clave] para definiciones VARIANT. Las condiciones de variante coinciden en una misma variante; la lista devuelve solo las variantes coincidentes. pageSize máximo 50.',
   })
   @ApiQuery({ name: 'q', required: false, type: String })
   @ApiQuery({ name: 'category', required: false, type: String, description: 'Slug de categoría' })
@@ -33,7 +33,7 @@ export class CatalogController {
   @ApiOperation({
     summary: 'Devuelve facetas del catálogo',
     description:
-      'Con category=slug devuelve marcas, rango de precio, attributes de producto y variantOptions como color/talla disponibles con conteos.',
+      'Devuelve marcas, rango de precio, productAttributes y variantOptions con etiquetas, tipos, unidades, opciones y conteos, según las definiciones filtrables de cada scope.',
   })
   @ApiQuery({ name: 'category', required: false, type: String, description: 'Slug de categoría; incluye descendientes.' })
   filters(@Query() query: Record<string, unknown>) {
@@ -44,7 +44,7 @@ export class CatalogController {
   @ApiOperation({
     summary: 'Devuelve el detalle público de un producto activo',
     description:
-      'Incluye variantes, optionValues, URLs de imágenes, atributos con etiquetas y hasta cuatro productos relacionados.',
+      'Incluye variantes, optionValues, URLs de imágenes, atributos PRODUCT con etiquetas, variantOptionDefinitions de la categoría y hasta cuatro productos relacionados.',
   })
   findOne(@Param('slug') slug: string) {
     return this.catalog.findBySlug(slug);

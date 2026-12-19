@@ -41,7 +41,7 @@ export class AdminProductsController {
   }
 
   @Post()
-  @ApiOperation({ summary: 'Crea producto con variantes', description: 'Exige al menos una variante y valida attributes contra las definiciones heredadas de la categoría.' })
+  @ApiOperation({ summary: 'Crea producto con variantes', description: 'Exige al menos una variante; valida attributes contra las definiciones PRODUCT y optionValues contra las definiciones VARIANT efectivas de la categoría.' })
   create(@Body() dto: CreateProductDto) {
     return this.products.create(dto);
   }
@@ -80,7 +80,7 @@ export class AdminProductsController {
   }
 
   @Patch(':id/variants/:variantId')
-  @ApiOperation({ summary: 'Actualiza una variante', description: 'Permite cambiar SKU, nombre, precio, disponibilidad y optionValues.' })
+  @ApiOperation({ summary: 'Actualiza una variante', description: 'Permite cambiar SKU, nombre, precio, disponibilidad y optionValues; las dimensiones deben seguir siendo coherentes con las demás variantes.' })
   updateVariant(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('variantId', ParseUUIDPipe) variantId: string,

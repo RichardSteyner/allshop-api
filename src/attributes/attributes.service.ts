@@ -74,8 +74,8 @@ export class AttributesService {
       if (await this.prisma.attributeDefinition.findUnique({ where: { key } })) {
         throw new ConflictException('Ya existe una definición con esa clave');
       }
-      if (await this.productUsesKey(current.key)) {
-        throw new ConflictException('No se puede cambiar la clave mientras esté usada por productos');
+      if (await this.catalogUsesKey(current.key)) {
+        throw new ConflictException('No se puede cambiar la clave mientras esté usada por productos o variantes');
       }
     }
     return this.prisma.attributeDefinition.update({
@@ -94,18 +94,21 @@ export class AttributesService {
     const assignments = await this.prisma.categoryAttributeDefinition.count({
       where: { attributeDefinitionId: id },
     });
-    if (assignments || (await this.productUsesKey(definition.key))) {
-      throw new ConflictException('Desasigna el atributo y elimina su uso en productos antes de borrarlo');
+    if (assignments || (await this.catalogUsesKey(definition.key))) {
+      throw new ConflictException('Desasigna el atributo y elimina su uso en productos o variantes antes de borrarlo');
     }
     await this.prisma.attributeDefinition.delete({ where: { id } });
     return { success: true };
   }
 
-  private async productUsesKey(key: string): Promise<boolean> {
+  private async catalogUsesKey(key: string): Promise<boolean> {
     const result = await this.prisma.$queryRaw<Array<{ used: boolean }>>`
-      SELECT EXISTS (
-        SELECT 1 FROM products WHERE attributes ? ${key} AND deleted_at IS NULL
-      ) AS used
+      SELECT
+        EXISTS (SELECT 1 FROM products WHERE attributes ? ${key} AND deleted_at IS NULL)
+        OR EXISTS (
+          SELECT 1 FROM product_variants
+          WHERE option_values ? ${key} AND deleted_at IS NULL
+        ) AS used
     `;
     if (!result[0]) {
       throw new BadRequestException('No se pudo comprobar el uso del atributo');

@@ -77,69 +77,201 @@ export class MediaService {
     await this.assertProduct(productId);
     for (const image of dto.images) {
       this.assertProductStorageKey(productId, image.storageKey);
-      if (image.variantId) {
-        const variant = await this.prisma.productVariant.findFirst({
-          where: { id: image.variantId, productId, deletedAt: null },
-          select: { id: true },
-        });
-        if (!variant) {
-          throw new BadRequestException('La variante indicada no pertenece al producto');
-        }
+      const variantIds = image.variantIds ?? [];
+      const primaryIds = image.primaryForVariantIds ?? [];
+      await this.assertProductVariants(productId, variantIds);
+      if (primaryIds.some((id) => !variantIds.includes(id))) {
+        throw new BadRequestException('primaryForVariantIds debe ser un subconjunto de variantIds');
+      }
+      if (image.isPrimary && variantIds.length) {
+        throw new BadRequestException('isPrimary solo aplica a imágenes generales del producto');
       }
     }
 
     return this.prisma.$transaction(async (transaction) => {
       const result = [];
       for (const image of dto.images) {
+        const variantIds = image.variantIds ?? [];
+        const primaryIds = image.primaryForVariantIds ?? [];
         if (image.isPrimary) {
           await transaction.productImage.updateMany({
-            where: { productId },
+            where: { productId, isPrimary: true },
             data: { isPrimary: false },
           });
         }
+        if (primaryIds.length) {
+          await transaction.productImageVariant.updateMany({
+            where: { productId, variantId: { in: primaryIds }, isPrimary: true },
+            data: { isPrimary: false },
+          });
+        }
+        const { variantIds: _variantIds, primaryForVariantIds: _primaryIds, ...imageFields } = image;
+        const created = await transaction.productImage.create({
+          data: this.imageData(productId, imageFields),
+          select: { id: true },
+        });
+        if (variantIds.length) {
+          await transaction.productImageVariant.createMany({
+            data: variantIds.map((variantId) => ({
+              imageId: created.id,
+              productId,
+              variantId,
+              isPrimary: primaryIds.includes(variantId),
+            })),
+          });
+        }
         result.push(
-          await transaction.productImage.create({
-            data: this.imageData(productId, image),
+          await transaction.productImage.findUniqueOrThrow({
+            where: { id: created.id },
             select: this.imageSelect,
           }),
         );
       }
-      if (!(await transaction.productImage.count({ where: { productId, isPrimary: true } }))) {
-        await transaction.productImage.update({
-          where: { id: result[0].id },
-          data: { isPrimary: true },
+
+      // Keep one general primary image when the product has general images.
+      const generalPrimary = await transaction.productImage.findFirst({
+        where: { productId, isPrimary: true, imageLinks: { none: {} } },
+        select: { id: true },
+      });
+      if (!generalPrimary) {
+        const firstGeneral = await transaction.productImage.findFirst({
+          where: { productId, imageLinks: { none: {} } },
+          orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
+          select: { id: true },
         });
-        result[0].isPrimary = true;
+        if (firstGeneral) {
+          await transaction.productImage.update({
+            where: { id: firstGeneral.id },
+            data: { isPrimary: true },
+          });
+        }
       }
-      return result;
+
+      // If a variant has no explicit primary image yet, use the first linked image.
+      const affectedVariantIds = [...new Set(dto.images.flatMap((image) => image.variantIds ?? []))];
+      for (const variantId of affectedVariantIds) {
+        const currentPrimary = await transaction.productImageVariant.findFirst({
+          where: { productId, variantId, isPrimary: true },
+          select: { imageId: true },
+        });
+        if (!currentPrimary) {
+          const firstLink = await transaction.productImageVariant.findFirst({
+            where: { productId, variantId },
+            orderBy: [{ image: { sortOrder: 'asc' } }, { createdAt: 'asc' }],
+            select: { imageId: true },
+          });
+          if (firstLink) {
+            await transaction.productImageVariant.update({
+              where: { imageId_variantId: { imageId: firstLink.imageId, variantId } },
+              data: { isPrimary: true },
+            });
+          }
+        }
+      }
+
+      const persistedImages = await transaction.productImage.findMany({
+        where: { id: { in: result.map((image) => image.id) } },
+        select: this.imageSelect,
+      });
+      const byId = new Map(persistedImages.map((image) => [image.id, image]));
+      return result.map((image) => byId.get(image.id)!);
     });
   }
 
   async updateImage(productId: string, imageId: string, dto: Partial<AssociateImageDto>) {
-    await this.findImage(productId, imageId);
-    if (dto.variantId) {
-      const variant = await this.prisma.productVariant.findFirst({
-        where: { id: dto.variantId, productId, deletedAt: null },
-        select: { id: true },
-      });
-      if (!variant) {
-        throw new BadRequestException('La variante indicada no pertenece al producto');
-      }
+    const current = await this.findImage(productId, imageId);
+    const variantIds = dto.variantIds ?? current.imageLinks.map(({ variantId }) => variantId);
+    const primaryIds =
+      dto.primaryForVariantIds ??
+      current.imageLinks
+        .filter(({ isPrimary, variantId }) => isPrimary && variantIds.includes(variantId))
+        .map(({ variantId }) => variantId);
+    await this.assertProductVariants(productId, variantIds);
+    if (primaryIds.some((id) => !variantIds.includes(id))) {
+      throw new BadRequestException('primaryForVariantIds debe ser un subconjunto de variantIds');
     }
+    if (dto.isPrimary && variantIds.length) {
+      throw new BadRequestException('isPrimary solo aplica a imágenes generales del producto');
+    }
+
+    const { variantIds: _variantIds, primaryForVariantIds: _primaryIds, ...fields } = dto;
     return this.prisma.$transaction(async (transaction) => {
       if (dto.isPrimary) {
-        await transaction.productImage.updateMany({ where: { productId }, data: { isPrimary: false } });
+        await transaction.productImage.updateMany({
+          where: { productId, isPrimary: true },
+          data: { isPrimary: false },
+        });
       }
-      return transaction.productImage.update({
+      await transaction.productImage.update({
         where: { id: imageId },
         data: {
-          ...(dto.variantId !== undefined ? { variantId: dto.variantId } : {}),
-          ...(dto.altText !== undefined ? { altText: dto.altText } : {}),
-          ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
-          ...(dto.isPrimary !== undefined ? { isPrimary: dto.isPrimary } : {}),
-          ...(dto.width !== undefined ? { width: dto.width } : {}),
-          ...(dto.height !== undefined ? { height: dto.height } : {}),
+          ...(fields.altText !== undefined ? { altText: fields.altText } : {}),
+          ...(fields.sortOrder !== undefined ? { sortOrder: fields.sortOrder } : {}),
+          ...(variantIds.length ? { isPrimary: false } : {}),
+          ...(fields.isPrimary !== undefined ? { isPrimary: fields.isPrimary } : {}),
+          ...(fields.width !== undefined ? { width: fields.width } : {}),
+          ...(fields.height !== undefined ? { height: fields.height } : {}),
         },
+      });
+
+      if (dto.variantIds !== undefined || dto.primaryForVariantIds !== undefined) {
+        await transaction.productImageVariant.deleteMany({ where: { imageId, productId } });
+        if (primaryIds.length) {
+          await transaction.productImageVariant.updateMany({
+            where: { productId, variantId: { in: primaryIds }, isPrimary: true },
+            data: { isPrimary: false },
+          });
+        }
+        if (variantIds.length) {
+          await transaction.productImageVariant.createMany({
+            data: variantIds.map((variantId) => ({
+              imageId,
+              productId,
+              variantId,
+              isPrimary: primaryIds.includes(variantId),
+            })),
+          });
+        }
+        const affectedVariantIds = [...new Set([
+          ...current.imageLinks.map(({ variantId }) => variantId),
+          ...variantIds,
+        ])];
+        for (const variantId of affectedVariantIds) {
+          const primary = await transaction.productImageVariant.findFirst({
+            where: { productId, variantId, isPrimary: true },
+            select: { imageId: true },
+          });
+          if (!primary) {
+            const first = await transaction.productImageVariant.findFirst({
+              where: { productId, variantId },
+              orderBy: [{ image: { sortOrder: 'asc' } }, { createdAt: 'asc' }],
+              select: { imageId: true },
+            });
+            if (first) {
+              await transaction.productImageVariant.update({
+                where: { imageId_variantId: { imageId: first.imageId, variantId } },
+                data: { isPrimary: true },
+              });
+            }
+          }
+        }
+      }
+
+      if (!variantIds.length && dto.isPrimary !== true) {
+        const currentPrimary = await transaction.productImage.findFirst({
+          where: { productId, isPrimary: true, imageLinks: { none: {} } },
+          select: { id: true },
+        });
+        if (!currentPrimary) {
+          await transaction.productImage.update({
+            where: { id: imageId },
+            data: { isPrimary: true },
+          });
+        }
+      }
+
+      return transaction.productImage.findUniqueOrThrow({
+        where: { id: imageId },
         select: this.imageSelect,
       });
     });
@@ -184,19 +316,21 @@ export class MediaService {
   private readonly imageSelect = {
     id: true,
     productId: true,
-    variantId: true,
     storageKey: true,
     altText: true,
     sortOrder: true,
     isPrimary: true,
     width: true,
     height: true,
+    imageLinks: { select: { variantId: true, isPrimary: true } },
   } as const;
 
-  private imageData(productId: string, image: AssociateImageDto) {
+  private imageData(
+    productId: string,
+    image: Omit<AssociateImageDto, 'variantIds' | 'primaryForVariantIds'>,
+  ) {
     return {
       productId,
-      variantId: image.variantId,
       storageKey: image.storageKey,
       altText: image.altText,
       sortOrder: image.sortOrder ?? 0,
@@ -204,6 +338,19 @@ export class MediaService {
       width: image.width,
       height: image.height,
     };
+  }
+
+  private async assertProductVariants(productId: string, variantIds: string[]): Promise<void> {
+    if (!variantIds.length) {
+      return;
+    }
+    const variants = await this.prisma.productVariant.findMany({
+      where: { id: { in: variantIds }, productId, deletedAt: null },
+      select: { id: true },
+    });
+    if (variants.length !== variantIds.length) {
+      throw new BadRequestException('Una o más variantes no pertenecen al producto o están inactivas');
+    }
   }
 
   private async findImage(productId: string, imageId: string) {

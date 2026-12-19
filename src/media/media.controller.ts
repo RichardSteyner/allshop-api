@@ -90,7 +90,7 @@ export class ProductImagesController {
   @ApiOperation({
     summary: 'Asocia imágenes ya cargadas al producto',
     description:
-      'Envía las storageKey devueltas por POST /admin/media. Omite variantId para una imagen general del producto; inclúyelo para asociarla a una variante concreta. No vuelve a subir el archivo.',
+      'Envía las storageKey devueltas por POST /admin/media. Omite variantIds o envía [] para una imagen general; envía varias IDs para compartirla entre variantes. primaryForVariantIds permite marcarla como principal para algunas de ellas. No vuelve a subir el archivo.',
   })
   associate(
     @Param('id', ParseUUIDPipe) productId: string,
@@ -114,7 +114,7 @@ export class ProductImagesController {
   @Patch(':imageId')
   @ApiOperation({
     summary: 'Actualiza la asociación de una imagen',
-    description: 'Permite cambiar altText, variante, orden, dimensiones o marcarla como principal. No vuelve a subir el archivo.',
+    description: 'Permite cambiar altText, el conjunto de variantIds, primaryForVariantIds, orden, dimensiones o la imagen principal general. No vuelve a subir el archivo.',
   })
   update(
     @Param('id', ParseUUIDPipe) productId: string,

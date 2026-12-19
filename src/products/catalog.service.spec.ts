@@ -129,6 +129,14 @@ describe('CatalogService', () => {
     await expect(catalog.list({ variant: { 'Color!': 'Negro' } })).rejects.toBeInstanceOf(
       BadRequestException,
     );
+    // Express simple query parser: malformed bracket notation remains a flat key.
+    await expect(catalog.list({ 'variant[Color!]': 'Negro' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    // Swagger/deepObject can also arrive with an accidentally nested variant object.
+    await expect(
+      catalog.list({ variant: { variant: { color: 'Negro' } } }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('filters color and size on the same active variant and returns only matching variants', async () => {

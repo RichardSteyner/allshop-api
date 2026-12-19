@@ -17,7 +17,7 @@ export class ProductAttributesValidator {
 
     for (const key of Object.keys(values)) {
       if (!rulesByKey.has(key)) {
-        errors.push(\`Clave \${subject} desconocida: \${key}\`);
+        errors.push(`Clave ${subject} desconocida: ${key}`);
       }
     }
 
@@ -25,12 +25,12 @@ export class ProductAttributesValidator {
       const value = values[rule.key];
       if (value === undefined || value === null || value === '') {
         if (rule.isRequired) {
-          errors.push(\`\${subject} \${rule.label} es obligatorio\`);
+          errors.push(`${subject} ${rule.label} es obligatorio`);
         }
         continue;
       }
       if (!this.matchesType(rule, value)) {
-        errors.push(\`\${subject} \${rule.label} no cumple el tipo u opciones permitidas\`);
+        errors.push(`${subject} ${rule.label} no cumple el tipo u opciones permitidas`);
       }
     }
 

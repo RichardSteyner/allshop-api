@@ -24,16 +24,19 @@ describe('CategoriesService', () => {
     vi.mocked(prisma.categoryAttributeDefinition.findMany).mockResolvedValue([
       {
         categoryId: 'child-id',
+        attributeDefinitionId: 'material-id',
         scope: 'VARIANT',
         attributeDefinition: { id: 'material-id', key: 'material', label: 'Material' },
       },
       {
         categoryId: 'parent-id',
+        attributeDefinitionId: 'size-id',
         scope: 'PRODUCT',
         attributeDefinition: { id: 'size-id', key: 'size', label: 'Talla' },
       },
       {
         categoryId: 'root-id',
+        attributeDefinitionId: 'material-id',
         scope: 'PRODUCT',
         attributeDefinition: { id: 'material-id', key: 'material', label: 'Material' },
       },

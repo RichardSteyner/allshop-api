@@ -156,6 +156,17 @@ Ejemplo de imagen compartida entre varias variantes:
 
 Una imagen con `variantIds: []` no necesita duplicarse para servir a todo el producto. Una imagen con asociaciones se muestra únicamente para las variantes relacionadas, además de las imágenes generales. La API pública devuelve `variantIds` y `primaryForVariantIds` en cada imagen para que el frontend pueda combinar la galería general con la de la variante seleccionada. También devuelve URLs `small`, `medium` y `large` para aprovechar las tres resoluciones WebP.
 
+### Resolución de imágenes en el frontend
+
+Al mostrar una variante seleccionada, el frontend debe combinar las imágenes generales del producto con las imágenes asociadas a esa variante:
+
+- **Galería visible:** incluir todas las imágenes generales (sin `variantIds`) y las imágenes cuyo `variantIds` contenga el ID de la variante seleccionada. No mostrar imágenes asociadas exclusivamente a otras variantes.
+- **Imagen principal:** priorizar la imagen cuya lista `primaryForVariantIds` contenga el ID de la variante seleccionada.
+- **Fallback:** si la variante no tiene una imagen principal específica, utilizar la imagen general con `isPrimary: true`.
+- **Último fallback:** si tampoco existe una imagen principal general, utilizar la primera imagen de la galería visible ordenada por `sortOrder`. Si no hay imágenes, mostrar el placeholder definido por el frontend.
+
+No se debe utilizar `isPrimary` como único criterio para resolver la imagen principal de una variante: `isPrimary` identifica la principal general del producto, mientras que `primaryForVariantIds` identifica las principales específicas de cada variante.
+
 La base de datos garantiza que una relación de imagen y variante pertenezca al mismo producto. Al borrar una asociación de imagen, se eliminan sus asociaciones con variantes; el archivo físico solo se elimina cuando ninguna otra fila de `product_images` referencia su `storage_key`. Los archivos locales se escriben debajo de `STORAGE_LOCAL_PATH` y se sirven desde `/media/*`.
 
 ## Seed y secretos

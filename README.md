@@ -14,19 +14,141 @@ La plantilla de Nest creó el proyecto como ESM con Vitest y Oxlint. Se conserva
 1. Instala PostgreSQL 18 y crea una base de datos `allshop`, o usa una base de desarrollo remota dedicada.
 2. Copia `.env.example` a `.env` y ajusta `DATABASE_URL`, los secretos y las credenciales locales del administrador. Para una base remota, usa su URL directa con SSL si el proveedor lo exige; no uses la URL de producción para desarrollo.
 3. Ejecuta `npm ci`.
-4. Ejecuta `npm run db:migrate` para crear la base y aplicar la migración inicial.
-5. Ejecuta `npm run db:seed` para crear el administrador, categorías, atributos y configuración iniciales.
+4. En desarrollo, `npm run db:migrate` crea/aplica migraciones usando shadow database; para aplicar migraciones ya versionadas a una BD existente, usa `npm run db:deploy`.
+5. Ejecuta `npm run db:seed` para crear/actualizar el administrador, categorías, atributos y configuración iniciales.
 6. Ejecuta `npm run start:dev`.
 
-Para aplicar la migración inicial en una base remota, ejecuta `npm run db:deploy` y luego `npm run db:seed`. El seed crea/actualiza el admin y agrega datos iniciales sin sobrescribir settings ya existentes. No compartas ni versionas `.env`.
+`db:deploy` no crea la base PostgreSQL ni ejecuta el seed: aplica los `migration.sql` pendientes de `prisma/migrations` en orden y registra cada una en la tabla `public._prisma_migrations`. La base debe existir y `DATABASE_URL` debe apuntar al destino correcto. El seed es una operación separada.
+
+En una BD nueva, ejecuta `npm run db:deploy` y luego `npm run db:seed`. En una BD existente, `db:deploy` solo aplica migraciones pendientes. El seed no crea productos ni marcas; crea el admin, cinco categorías, definiciones de atributos iniciales y settings. Los settings existentes se conservan. Volver a ejecutar el seed **actualiza el hash de contraseña del admin** con `SEED_ADMIN_PASSWORD`; no lo ejecutes de nuevo sin intención de cambiarla. El seed no envía ni verifica correo.
+
+`.env` está ignorado por Git; no compartas ni versionas sus valores. Usa una URL directa de PostgreSQL para migraciones, y una BD de desarrollo separada de producción. Las variables `S3_*` pueden quedar vacías con `STORAGE_DRIVER=local`; S3/R2 está previsto pero aún no implementado. `SENTRY_DSN` es opcional y no está integrado todavía.
 
 La API escucha en `http://localhost:3001`, Swagger en `/docs` y health check en `/health`. Los demás endpoints usan el prefijo `/api/v1`.
+
+## Endpoints (Fase 1)
+
+Todas las rutas salvo `/health` tienen el prefijo `/api/v1`. Los endpoints admin requieren `Authorization: Bearer <accessToken>` y rol `ADMIN`. El login limita cinco intentos por minuto e IP. Los access tokens duran 15 minutos; los refresh tokens duran 7 días, rotan en cada uso y solo se guarda su hash en `users.refresh_token_hash`.
+
+| Método y ruta | Descripción |
+| --- | --- |
+| `GET /health` | Comprueba API y conexión a PostgreSQL. |
+| `POST /auth/login` | Valida credenciales y devuelve access/refresh tokens y perfil seguro. |
+| `POST /auth/refresh` | Revoca el refresh token presentado y devuelve un par nuevo; rechaza tokens expirados, rotados o revocados. |
+| `POST /auth/logout` | Revoca el refresh token almacenado para el admin autenticado. |
+| `GET /auth/me` | Devuelve el perfil seguro del admin autenticado. |
+| `GET /products` | Catálogo público paginado con búsqueda, categoría/descendientes, marca, precio en céntimos, disponibilidad, destacado, orden, atributos y opciones de variante. `pageSize` máximo 50. |
+| `GET /products/filters` | Facetas de marcas, rango de precios, atributos de producto y opciones de variante con conteos. Acepta `category=<slug>`. |
+| `GET /products/:slug` | Detalle activo con variantes, opciones, imágenes, atributos etiquetados y relacionados. |
+| `GET /categories` | Árbol público de categorías activas. |
+| `GET /brands` | Marcas públicas activas. |
+| `GET /settings/public` | Nombre comercial, redes y banner; no expone configuración privada de WhatsApp. |
+| `GET/POST /admin/categories` | Lista categorías admin / crea una categoría. |
+| `GET/PATCH/DELETE /admin/categories/:id` | Consulta, actualiza o elimina lógicamente una categoría; la eliminación incluye descendientes y se bloquea si hay productos activos. |
+| `GET /admin/categories/:id/attribute-schema` | Devuelve atributos asignados a la categoría y ancestros activos. |
+| `PUT /admin/categories/:id/attribute-definitions` | Reemplaza el conjunto de atributos asignados; requiere `attributeDefinitionIds`. |
+| `GET/POST /admin/brands` | Lista marcas admin / crea una marca. |
+| `GET/PATCH/DELETE /admin/brands/:id` | Consulta, actualiza o elimina lógicamente una marca; la eliminación se bloquea si hay productos activos. |
+| `GET/POST /admin/attribute-definitions` | Lista / crea definiciones. Las claves son globalmente únicas; SELECT/MULTISELECT requieren opciones. |
+| `GET/PATCH/DELETE /admin/attribute-definitions/:id` | Consulta, actualiza o elimina una definición; no se puede borrar si está asignada o usada por productos. |
+| `GET/POST /admin/products` | Lista con filtros/paginación / crea producto y sus variantes; valida `attributes` contra el schema de categoría. Requiere al menos una variante. |
+| `GET/PATCH/DELETE /admin/products/:id` | Consulta, edita o elimina lógicamente un producto; el borrado archiva producto y variantes. |
+| `POST /admin/products/:id/duplicate` | Copia producto, variantes e imágenes como borrador con nuevos slug/SKU. |
+| `POST /admin/products/:id/variants` | Agrega una variante con SKU y combinación de `optionValues` únicos en el producto. |
+| `PATCH/DELETE /admin/products/:id/variants/:variantId` | Actualiza o elimina lógicamente una variante; el producto conserva al menos una. |
+| `PATCH /admin/products/:id/variants/reorder` | Reordena enviando exactamente los IDs de las variantes activas. |
+| `POST /admin/media` | Recibe `productId` y `files` como multipart; carga hasta 10 JPG/PNG/WebP de 5 MB cada uno y devuelve keys y URLs WebP. No crea asociaciones de imagen. |
+| `POST /admin/products/:id/images` | Asocia `storageKey` ya cargadas. Sin `variantId` la asociación es general; con `variantId` queda ligada a esa variante. |
+| `PATCH /admin/products/:id/images/reorder` | Reordena enviando exactamente las imágenes del producto. |
+| `PATCH/DELETE /admin/products/:id/images/:imageId` | Actualiza o elimina una asociación; el archivo se borra del disco solo si ninguna asociación lo referencia. |
+| `GET/PUT /admin/settings` | Lee toda la configuración / actualiza las claves y tipos permitidos enviando `{ "values": { ... } }`. |
+
+Swagger está en `http://localhost:3001/docs`. Para autorizarlo, ejecuta `POST /api/v1/auth/login`, copia solo `accessToken`, pulsa **Authorize** y pega el token sin `Bearer `; Swagger agrega el prefijo.
+
+## Productos, variantes e imágenes
+
+Un producto representa el modelo/diseño, por ejemplo “Polo Dragon Ball Z”. `attributes` guarda características comunes al producto (como material) y se valida contra el schema heredado de la categoría. Cada variante es una combinación comprable con SKU, precio, disponibilidad y `optionValues`. Todo producto necesita al menos una variante y una combinación de opciones no puede repetirse dentro del producto.
+
+En prendas, `color` y `talla` son opciones de variante, no atributos generales del producto. Ejemplo de cuerpo para `POST /api/v1/admin/products`:
+
+```json
+{
+	"name": "Polo Dragon Ball Z",
+	"categoryId": "<category-uuid>",
+	"status": "ACTIVE",
+	"attributes": { "material": "algodón" },
+	"variants": [
+		{
+			"sku": "DBZ-NEG-M",
+			"name": "Negro / M",
+			"priceCents": 4599,
+			"currency": "PEN",
+			"availability": "IN_STOCK",
+			"stockQty": 5,
+			"optionValues": { "color": "Negro", "talla": "M" },
+			"sortOrder": 0,
+			"isDefault": true
+		},
+		{
+			"sku": "DBZ-AZU-M",
+			"name": "Azul / M",
+			"priceCents": 4599,
+			"currency": "PEN",
+			"availability": "IN_STOCK",
+			"stockQty": 5,
+			"optionValues": { "color": "Azul", "talla": "M" },
+			"sortOrder": 1,
+			"isDefault": false
+		}
+	]
+}
+```
+
+Campos a recordar: `slug` es el identificador único legible de la URL; `isFeatured` destaca un producto; `seoTitle`/`seoDescription` son metadatos de buscadores. `sku` identifica una variante y debe ser único; `priceCents` es un entero en céntimos (4599 = S/ 45.99); `optionValues` contiene la combinación vendible; `sortOrder` determina el orden; `isDefault` elige la variante inicial. Cada combinación color+talla necesita SKU propio, pero no puede repetirse dentro del mismo producto. Solo una variante debe ser predeterminada.
+
+Se filtra por atributos comunes del producto con `attr[material]=algodón` y por opciones con `variant[color]=Negro&variant[talla]=M`. Los filtros color+talla deben coincidir en la misma variante. `GET /api/v1/products/filters?category=ropa` devuelve facetas separadas para atributos (`attributes`) y opciones de variante (`variantOptions`).
+
+La carga de imágenes son dos operaciones distintas:
+
+1. `POST /api/v1/admin/media`: multipart con `productId` y uno o varios `files`. Máximo 10 archivos JPG/PNG/WebP de 5 MB cada uno. Sharp genera WebP de ancho máximo 400, 800 y 1600 px, sin agrandar la imagen fuente; por eso una fuente de 1536 px produce una última variante de 1536 px. La respuesta incluye `imageId`, `storageKey` (la de 800 px) y las keys/URLs de cada tamaño. Esta llamada guarda archivos, pero aún no crea filas en `product_images`.
+2. `POST /api/v1/admin/products/{productId}/images`: envía las `storageKey` para crear las asociaciones en la base. Omite `variantId` para una imagen general del producto; inclúyelo solo si la imagen corresponde a una variante concreta.
+
+Ejemplo para asociar la imagen de 800 px al producto completo (no sube el archivo de nuevo):
+
+```json
+{
+	"images": [
+		{
+			"storageKey": "products/<productId>/<imageId>/800.webp",
+			"altText": "Polo Dragon Ball Z",
+			"sortOrder": 0,
+			"isPrimary": true,
+			"width": 800,
+			"height": 533
+		}
+	]
+}
+```
+
+No hace falta asociar la misma imagen dos veces para que sirva a todo el producto: una asociación sin `variantId` es general. Repetir la misma key con y sin variante crea dos asociaciones y puede hacer que el cliente la muestre duplicada. `isPrimary` señala la imagen principal a nivel de producto; se conserva una sola principal. Al borrar una asociación, el archivo físico solo se elimina cuando ninguna otra asociación usa esa key. Los archivos locales se escriben debajo de `STORAGE_LOCAL_PATH` y se sirven desde `/media/*`.
+
+## Seed y secretos
+
+El seed crea/actualiza el admin (`SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`), cinco categorías, atributos iniciales para Alimentos y `material` para Ropa, y los settings faltantes. No crea productos ni marcas. El correo se guarda como identificador de login; no se envían correos. Usa un correo con formato válido y reemplaza los placeholders de `.env.example`.
+
+Cada ejecución del seed vuelve a hashear y actualizar la contraseña del admin. Los settings existentes no se sobrescriben. En producción, ejecútalo intencionalmente una vez tras las migraciones; no lo agregues al comando de arranque. No ejecutes de nuevo sin saber que cambiará la contraseña.
+
+`JWT_ACCESS_SECRET` y `JWT_REFRESH_SECRET` deben ser secretos aleatorios, distintos y estables por entorno. Se usan al arrancar la API y al firmar tokens; no hacen falta para migrar ni para el seed. Rotarlos invalida tokens existentes. No uses los valores de ejemplo ni compartas `.env`; si un secreto se expone, rótalo.
 
 Comandos útiles: `npm run build`, `npm run lint`, `npm test` y `npm run test:e2e`.
 
 ## Prisma
 
 El proyecto usa Prisma 7 con `prisma.config.ts` y el adapter PostgreSQL `@prisma/adapter-pg`. El cliente se genera en `src/generated/prisma` y no se versiona. Los scripts `db:migrate`, `db:deploy`, `db:seed` y `db:studio` están definidos en `package.json`.
+
+La Fase 1 añade `20261218170000_add_refresh_token_hash` (columna nullable para hash de refresh token) y `20261218190000_move_clothing_options_to_variants` (desasigna color/talla de Ropa y elimina definiciones solo si no siguen asignadas ni usadas). Ejecuta `npm run db:deploy` en la base existente antes de usar la API actualizada; no hace falta volver a ejecutar el seed para aplicar estas migraciones.
+
+La migración `20261218190000_move_clothing_options_to_variants` desasigna color/talla de Ropa y elimina esas definiciones solo si no están asignadas a otra categoría ni usadas por productos.
 
 El plan dice que `attribute_definitions.key` es única "por alcance", pero no define un campo de alcance. En esta fase se interpreta como única globalmente; la tabla de asignación determina en qué categorías aplica cada definición.
 

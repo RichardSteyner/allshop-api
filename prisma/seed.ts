@@ -76,24 +76,6 @@ async function seed(): Promise<void> {
       showInCard: true,
       categorySlug: 'ropa',
     },
-    {
-      key: 'talla',
-      label: 'Talla',
-      type: AttributeType.SELECT,
-      options: ['XS', 'S', 'M', 'L', 'XL'],
-      isFilterable: true,
-      showInCard: false,
-      categorySlug: 'ropa',
-    },
-    {
-      key: 'color',
-      label: 'Color',
-      type: AttributeType.SELECT,
-      options: ['Negro', 'Blanco', 'Azul', 'Rojo'],
-      isFilterable: true,
-      showInCard: true,
-      categorySlug: 'ropa',
-    },
   ] as const;
 
   for (const definition of definitions) {
@@ -130,6 +112,20 @@ async function seed(): Promise<void> {
       },
       update: {},
       create: { categoryId, attributeDefinitionId: attribute.id },
+    });
+  }
+
+  const clothingCategoryId = categoryIds.get('ropa');
+  const variantOptionDefinitions = await prisma.attributeDefinition.findMany({
+    where: { key: { in: ['color', 'talla'] } },
+    select: { id: true },
+  });
+  if (clothingCategoryId && variantOptionDefinitions.length) {
+    await prisma.categoryAttributeDefinition.deleteMany({
+      where: {
+        categoryId: clothingCategoryId,
+        attributeDefinitionId: { in: variantOptionDefinitions.map(({ id }) => id) },
+      },
     });
   }
 

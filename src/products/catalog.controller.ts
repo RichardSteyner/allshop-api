@@ -1,0 +1,52 @@
+import { Controller, Get, Param, Query } from '@nestjs/common';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { CatalogService } from './catalog.service.js';
+
+@ApiTags('products')
+@Controller('products')
+export class CatalogController {
+  constructor(private readonly catalog: CatalogService) {}
+
+  @Get()
+  @ApiOperation({
+    summary: 'Lista productos activos con filtros y paginación',
+    description:
+      'Filtra con q, category (slug e incluye descendientes), brand (slug), precios en céntimos, availability, featured, attr[clave] para atributos y variant[clave] para opciones de variante. pageSize máximo 50.',
+  })
+  @ApiQuery({ name: 'q', required: false, type: String })
+  @ApiQuery({ name: 'category', required: false, type: String, description: 'Slug de categoría' })
+  @ApiQuery({ name: 'brand', required: false, type: String, description: 'Slug de marca' })
+  @ApiQuery({ name: 'minPrice', required: false, type: Number, description: 'Precio mínimo en céntimos' })
+  @ApiQuery({ name: 'maxPrice', required: false, type: Number, description: 'Precio máximo en céntimos' })
+  @ApiQuery({ name: 'availability', required: false, enum: ['IN_STOCK', 'OUT_OF_STOCK', 'ON_REQUEST'] })
+  @ApiQuery({ name: 'featured', required: false, type: Boolean })
+  @ApiQuery({ name: 'sort', required: false, enum: ['relevance', 'price_asc', 'price_desc', 'newest', 'name'] })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'pageSize', required: false, type: Number, example: 20, maximum: 50 })
+  @ApiQuery({ name: 'variant[color]', required: false, type: String, description: 'Filtra por color de variante' })
+  @ApiQuery({ name: 'variant[talla]', required: false, type: String, description: 'Filtra por talla de variante' })
+  list(@Query() query: Record<string, unknown>) {
+    return this.catalog.list(query);
+  }
+
+  @Get('filters')
+  @ApiOperation({
+    summary: 'Devuelve facetas del catálogo',
+    description:
+      'Con category=slug devuelve marcas, rango de precio, attributes de producto y variantOptions como color/talla disponibles con conteos.',
+  })
+  @ApiQuery({ name: 'category', required: false, type: String, description: 'Slug de categoría; incluye descendientes.' })
+  filters(@Query() query: Record<string, unknown>) {
+    return this.catalog.filters(query);
+  }
+
+  @Get(':slug')
+  @ApiOperation({
+    summary: 'Devuelve el detalle público de un producto activo',
+    description:
+      'Incluye variantes, optionValues, URLs de imágenes, atributos con etiquetas y hasta cuatro productos relacionados.',
+  })
+  findOne(@Param('slug') slug: string) {
+    return this.catalog.findBySlug(slug);
+  }
+}

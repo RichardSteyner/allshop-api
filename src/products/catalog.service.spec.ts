@@ -1,0 +1,177 @@
+import { BadRequestException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { CategoriesService } from '../categories/categories.service.js';
+import { CatalogService } from './catalog.service.js';
+
+describe('CatalogService', () => {
+  const prisma = {
+    product: { findMany: vi.fn() },
+    attributeDefinition: { findMany: vi.fn() },
+  } as unknown as PrismaService;
+  const categories = {
+    publicSubtreeIds: vi.fn(),
+  } as unknown as CategoriesService;
+  const config = {
+    getOrThrow: vi.fn(() => 'https://api.example.test/media'),
+  } as unknown as ConfigService;
+  let catalog: CatalogService;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    catalog = new CatalogService(prisma, categories, config);
+  });
+
+  it('rejects inverted price ranges before querying the database', async () => {
+    await expect(catalog.list({ minPrice: '500', maxPrice: '100' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(vi.mocked(prisma.product.findMany)).not.toHaveBeenCalled();
+  });
+
+  it('rejects page sizes above the API maximum', async () => {
+    await expect(catalog.list({ pageSize: '51' })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('filters only on declared filterable attribute options', async () => {
+    vi.mocked(prisma.attributeDefinition.findMany).mockResolvedValue([
+      {
+        id: 'attribute-id',
+        key: 'color',
+        label: 'Color',
+        type: 'SELECT',
+        options: ['Rojo', 'Azul'],
+        unit: null,
+        isRequired: false,
+        isFilterable: true,
+        showInCard: true,
+        sortOrder: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ] as never);
+    vi.mocked(prisma.product.findMany).mockResolvedValue([]);
+
+    await expect(catalog.list({ attr: { color: 'Verde' } })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await catalog.list({ attr: { color: 'Rojo' } });
+
+    const query = vi.mocked(prisma.product.findMany).mock.calls[0]?.[0] as {
+      where: { AND: Array<{ attributes: { path: string[]; equals: string } }> };
+    };
+    expect(query.where.AND[0].attributes).toEqual({ path: ['color'], equals: 'Rojo' });
+  });
+
+  it('filters color and size on the same active variant', async () => {
+    vi.mocked(prisma.product.findMany).mockResolvedValue([]);
+
+    await catalog.list({
+      variant: { color: 'Negro', talla: 'M' },
+      availability: 'IN_STOCK',
+      minPrice: '2000',
+    });
+
+    const query = vi.mocked(prisma.product.findMany).mock.calls[0]?.[0] as {
+      where: {
+        variants: {
+          some: {
+            AND: Array<Record<string, unknown>>;
+          };
+        };
+      };
+    };
+    expect(query.where.variants.some.AND).toEqual([
+      { availability: 'IN_STOCK' },
+      { priceCents: { gte: 2000 } },
+      { optionValues: { path: ['color'], equals: 'Negro' } },
+      { optionValues: { path: ['talla'], equals: 'M' } },
+    ]);
+  });
+
+  it('returns variant option facets separately from product attributes', async () => {
+    vi.mocked(prisma.product.findMany).mockResolvedValue([
+      {
+        id: 'product-id',
+        brand: null,
+        categoryId: 'category-id',
+        attributes: { material: 'algodón' },
+        variants: [
+          { priceCents: 4599, optionValues: { color: 'Negro', talla: 'M' } },
+          { priceCents: 4599, optionValues: { color: 'Negro', talla: 'L' } },
+        ],
+      },
+    ] as never);
+    vi.mocked(prisma.attributeDefinition.findMany).mockResolvedValue([
+      {
+        id: 'material-id',
+        key: 'material',
+        label: 'Material',
+        type: 'TEXT',
+        options: [],
+        unit: null,
+        isFilterable: true,
+      },
+    ] as never);
+
+    const result = await catalog.filters({});
+
+    expect(result.variantOptions).toEqual([
+      {
+        key: 'color',
+        label: 'Color',
+        values: [{ value: 'Negro', count: 1 }],
+      },
+      {
+        key: 'talla',
+        label: 'Talla',
+        values: [
+          { value: 'M', count: 1 },
+          { value: 'L', count: 1 },
+        ],
+      },
+    ]);
+    expect(result.attributes[0]).toMatchObject({ key: 'material', label: 'Material' });
+  });
+
+  it('sorts matching products by their lowest active variant price', async () => {
+    const makeProduct = (id: string, priceCents: number) => ({
+      id,
+      name: id,
+      slug: id,
+      shortDescription: null,
+      description: null,
+      attributes: {},
+      seoTitle: null,
+      seoDescription: null,
+      categoryId: 'category-id',
+      createdAt: new Date(),
+      brand: null,
+      category: { id: 'category-id', name: 'Category', slug: 'category' },
+      variants: [
+        {
+          id: `${id}-variant`,
+          sku: `${id}-sku`,
+          name: 'Default',
+          priceCents,
+          compareAtPriceCents: null,
+          currency: 'PEN',
+          availability: 'IN_STOCK',
+          stockQty: null,
+          optionValues: {},
+          sortOrder: 0,
+          isDefault: true,
+        },
+      ],
+      images: [],
+    });
+    vi.mocked(prisma.product.findMany).mockResolvedValue([
+      makeProduct('expensive', 5000),
+      makeProduct('cheap', 1500),
+    ] as never);
+
+    const result = await catalog.list({ sort: 'price_asc' });
+
+    expect(result.items.map(({ slug }) => slug)).toEqual(['cheap', 'expensive']);
+  });
+});

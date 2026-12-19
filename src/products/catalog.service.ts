@@ -485,7 +485,7 @@ export class CatalogService {
           throw new BadRequestException('La clave de opción de variante no es válida');
         }
         if (typeof value !== 'string') {
-          throw new BadRequestException(\`El filtro de opción de variante \${key} debe ser una cadena\`);
+          throw new BadRequestException('El filtro de opción de variante ' + key + ' debe ser una cadena');
         }
         filters.push([key, value]);
       }
@@ -503,7 +503,7 @@ export class CatalogService {
         throw new BadRequestException('La clave de opción de variante no es válida');
       }
       if (typeof value !== 'string') {
-        throw new BadRequestException(\`El filtro de opción de variante \${match[1]} debe ser una cadena\`);
+        throw new BadRequestException('El filtro de opción de variante ' + match[1] + ' debe ser una cadena');
       }
       filters.push([match[1], value]);
     }

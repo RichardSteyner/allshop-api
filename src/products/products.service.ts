@@ -427,7 +427,7 @@ export class ProductsService {
 
   private validateVariantOptions(
     rules: import('./product-attributes.validator.js').AttributeRule[],
-    variants: Array<{ optionValues: unknown }>,
+    variants: Array<{ optionValues?: unknown }>,
   ): void {
     const normalized = variants.map(({ optionValues }) =>
       this.normalizeVariantOptions(optionValues as Record<string, unknown> | null | undefined),
